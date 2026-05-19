@@ -1,0 +1,16 @@
+targets/
+__pycache__/
+*.pyc
+*.pyo
+.ryno/
+tmp/
+
+# Build / install artifacts
+dist/
+build/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/

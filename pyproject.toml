@@ -1,0 +1,55 @@
+[project]
+name = "ryno"
+version = "0.1.0"
+description = "Multi-agent pipeline that finds and fixes security vulnerabilities in systems software"
+readme = "README.md"
+requires-python = ">=3.13"
+authors = [
+    {name = "Marius Momeu", email = "marius.momeu@berkeley.edu"},
+]
+license = {text = "MIT"}
+keywords = [
+    "security",
+    "vulnerability",
+    "cve",
+    "static-analysis",
+    "multi-agent",
+    "llm",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = [
+    "kiss-agent-framework @ git+https://github.com/marius-momeu/kiss_ai.git@enhanced",
+    "pyyaml>=6.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ryno"]
+
+[project.scripts]
+ryno = "ryno.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/rynoai/ryno"
+Repository = "https://github.com/rynoai/ryno"
+Issues = "https://github.com/rynoai/ryno/issues"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.0",
+    "ruff>=0.14.0",
+]

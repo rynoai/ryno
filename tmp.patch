@@ -1,0 +1,204 @@
+diff --git a/ryno.yaml b/ryno.yaml
+deleted file mode 100644
+index a8f6e44..0000000
+--- a/ryno.yaml
++++ /dev/null
+@@ -1,21 +0,0 @@
+-project:
+-  name: zlib
+-  repo: ./targets/zlib
+-  language: c
+-  description: >
+-    zlib — a general-purpose lossless data-compression library
+-    (DEFLATE/inflate). Small, widely embedded C codebase.
+-
+-source:
+-  date_range: "2016-01-01:2025-12-31"
+-  max_cves: 5
+-  min_severity: HIGH
+-
+-build:
+-  build_dir: ""
+-  codeql_db: ""
+-  build_script: ""
+-
+-pipeline:
+-  max_parallel: 4
+-  model: claude-opus-4-8
+diff --git a/src/ryno/agents/base.py b/src/ryno/agents/base.py
+index 4256059..521f54f 100644
+--- a/src/ryno/agents/base.py
++++ b/src/ryno/agents/base.py
+@@ -3,7 +3,6 @@
+ from __future__ import annotations
+ 
+ import logging
+-import os
+ from pathlib import Path
+ 
+ from kiss.agents.sorcar.useful_tools import UsefulTools
+@@ -47,14 +46,6 @@ class RynoAgent(RelentlessAgent):
+ 
+         system_prompt = self._build_system_prompt()
+ 
+-        # Route Claude requests through AWS Bedrock when a Bedrock API bearer
+-        # token is configured. kiss has no native Bedrock provider, so
+-        # enable_bedrock() monkeypatches its model factory (idempotent).
+-        if os.getenv("AWS_BEARER_TOKEN_BEDROCK"):
+-            from ryno.bedrock import enable_bedrock
+-
+-            enable_bedrock(region=os.getenv("AWS_REGION"))
+-
+         self.run(
+             model_name=self.config.pipeline.model,
+             prompt_template="Begin the task.",
+diff --git a/src/ryno/bedrock.py b/src/ryno/bedrock.py
+deleted file mode 100644
+index 7b6a6d3..0000000
+--- a/src/ryno/bedrock.py
++++ /dev/null
+@@ -1,144 +0,0 @@
+-"""AWS Bedrock backend for Ryno agents.
+-
+-The ``kiss`` framework has no native Bedrock provider — it only routes
+-``claude-*`` model names to the public Anthropic API. This module bolts a
+-Bedrock backend onto kiss by:
+-
+-1. Subclassing ``AnthropicModel`` and swapping its client for an
+-   ``AnthropicBedrock`` client. That client authenticates with a Bedrock API
+-   bearer token (``AWS_BEARER_TOKEN_BEDROCK``) and targets
+-   ``bedrock-runtime.<region>.amazonaws.com``.
+-2. Sanitizing the request shape for Bedrock's stricter Messages API:
+-     * the model name is rewritten to a cross-region inference-profile id
+-       (e.g. ``claude-opus-4-8`` -> ``us.anthropic.claude-opus-4-8``);
+-     * top-level ``cache_control`` is dropped (Bedrock rejects it);
+-     * ``thinking.type=enabled`` is rewritten to ``adaptive`` (the Claude 4.x
+-       models on Bedrock only accept adaptive thinking).
+-3. Monkeypatching the kiss model factory so every ``claude-*`` request builds
+-   one of these Bedrock-backed models instead of an Anthropic one.
+-
+-Enable it by calling :func:`enable_bedrock` before any agent runs.
+-"""
+-
+-from __future__ import annotations
+-
+-import logging
+-import os
+-from typing import Any
+-
+-from anthropic import AnthropicBedrock
+-
+-import kiss.core.kiss_agent as _kiss_agent
+-import kiss.core.models.model_info as _model_info
+-from kiss.core.models.anthropic_model import AnthropicModel
+-from kiss.core.models.model_info import _strip_provider_prefix
+-
+-logger = logging.getLogger(__name__)
+-
+-DEFAULT_REGION = "us-east-2"
+-
+-# Bedrock requires a cross-region inference profile (the ``us.`` prefix) for
+-# the Claude 4.x models; the bare on-demand id is not invokable.
+-_INFERENCE_PROFILE_PREFIXES = ("us.", "eu.", "apac.")
+-_ALREADY_QUALIFIED = _INFERENCE_PROFILE_PREFIXES + ("anthropic.",)
+-
+-
+-def to_bedrock_model_id(model_name: str) -> str:
+-    """Translate a kiss model name into a Bedrock inference-profile id.
+-
+-    An explicit override via ``RYNO_BEDROCK_MODEL_ID`` always wins. Names that
+-    already look like Bedrock ids are passed through untouched.
+-    """
+-    override = os.getenv("RYNO_BEDROCK_MODEL_ID")
+-    if override:
+-        return override
+-    name = _strip_provider_prefix(model_name)
+-    if name.startswith(_ALREADY_QUALIFIED):
+-        return name
+-    return f"us.anthropic.{name}"
+-
+-
+-def _is_claude(model_name: str) -> bool:
+-    name = _strip_provider_prefix(model_name)
+-    return name.startswith("claude-") or name.startswith(_ALREADY_QUALIFIED)
+-
+-
+-class BedrockAnthropicModel(AnthropicModel):
+-    """An :class:`AnthropicModel` that talks to Claude via AWS Bedrock."""
+-
+-    def initialize(self, prompt: str, attachments: list[Any] | None = None) -> None:
+-        # The parent builds the conversation (and a throwaway public-API
+-        # client); we then replace the client with a Bedrock one.
+-        super().initialize(prompt, attachments)
+-        region = os.getenv("AWS_REGION") or DEFAULT_REGION
+-        token = os.getenv("AWS_BEARER_TOKEN_BEDROCK") or self.api_key or None
+-        self.client = AnthropicBedrock(aws_region=region, api_key=token)
+-
+-    def _build_create_kwargs(
+-        self, tools: list[dict[str, Any]] | None = None
+-    ) -> dict[str, Any]:
+-        kwargs = super()._build_create_kwargs(tools)
+-        kwargs["model"] = to_bedrock_model_id(self.model_name)
+-        # Bedrock rejects a top-level cache_control field.
+-        kwargs.pop("cache_control", None)
+-        # Claude 4.x on Bedrock only supports adaptive (not enabled) thinking.
+-        thinking = kwargs.get("thinking")
+-        if isinstance(thinking, dict) and thinking.get("type") == "enabled":
+-            kwargs["thinking"] = {"type": "adaptive"}
+-        return kwargs
+-
+-
+-_PATCHED = False
+-
+-
+-def enable_bedrock(api_key: str | None = None, region: str | None = None) -> None:
+-    """Route all ``claude-*`` model requests through AWS Bedrock.
+-
+-    Idempotent. Sets the bearer token / region in the environment (so the
+-    underlying ``AnthropicBedrock`` client picks them up) and monkeypatches the
+-    kiss model factory used by every agent session.
+-    """
+-    global _PATCHED
+-
+-    if api_key:
+-        os.environ["AWS_BEARER_TOKEN_BEDROCK"] = api_key
+-    if region:
+-        os.environ["AWS_REGION"] = region
+-
+-    # Register models that kiss doesn't ship metadata for but Bedrock serves,
+-    # so cost/context-length lookups don't KeyError.
+-    info = _model_info.MODEL_INFO
+-    if "claude-opus-4-8" not in info and "claude-opus-4-7" in info:
+-        info["claude-opus-4-8"] = info["claude-opus-4-7"]
+-
+-    if _PATCHED:
+-        return
+-
+-    original_factory = _model_info.model
+-
+-    def bedrock_factory(
+-        model_name: str,
+-        model_config: dict[str, Any] | None = None,
+-        token_callback: Any = None,
+-        thinking_callback: Any = None,
+-    ):
+-        if _is_claude(model_name):
+-            return BedrockAnthropicModel(
+-                model_name=_strip_provider_prefix(model_name),
+-                api_key=os.getenv("AWS_BEARER_TOKEN_BEDROCK", ""),
+-                model_config=model_config,
+-                token_callback=token_callback,
+-                thinking_callback=thinking_callback,
+-            )
+-        return original_factory(
+-            model_name, model_config, token_callback, thinking_callback
+-        )
+-
+-    # Patch both the definition site and the name imported into kiss_agent.
+-    _model_info.model = bedrock_factory
+-    _kiss_agent.model = bedrock_factory
+-    _PATCHED = True
+-    logger.info(
+-        "Bedrock backend enabled (region=%s)",
+-        os.getenv("AWS_REGION", DEFAULT_REGION),
+-    )

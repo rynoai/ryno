@@ -34,8 +34,10 @@ class BuildConfig:
 @dataclass
 class PipelineConfig:
     max_parallel: int = 4
-    model: str = "claude-sonnet-4-6"
+    model: str = "us.anthropic.claude-sonnet-4-6-20250514-v1:0"
     resume: bool = True
+    api_base: str = ""
+    api_key: str = ""
 
 
 @dataclass
@@ -87,5 +89,7 @@ def load_config(config_path: str) -> RynoConfig:
         pipeline=PipelineConfig(
             max_parallel=max_parallel,
             model=pipe.get("model", "claude-sonnet-4-6"),
+            api_base=pipe.get("api_base", os.environ.get("LITELLM_API_BASE", "")),
+            api_key=pipe.get("api_key", os.environ.get("LITELLM_API_KEY", "")),
         ),
     )

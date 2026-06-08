@@ -1,3 +1,4 @@
+# FIX(juyoung): enforce structured skip note format for failed diff retrieval
 """AnalystAgent — Stage 2: root-cause analysis and codebase scan per CVE."""
 
 from __future__ import annotations
@@ -83,8 +84,9 @@ Reference the .ql files saved in reports/codeql/.}}
 ```
 
 ## Rules
-- If the fix commit is missing or the diff cannot be retrieved, write a \
-skip note to {workspace}/reports/{cve_id}-ANALYSIS.md and finish immediately.
+- If the fix commit is missing or the diff cannot be retrieved, write a structured \
+skip note to {workspace}/reports/{cve_id}-ANALYSIS.md with a "## Status: SKIPPED" section \
+and a brief reason, then finish immediately.
 - Only report findings you've confirmed by reading the actual code.
 - Do NOT hallucinate file paths or line numbers — verify each one.
 - Conservative > comprehensive. One real finding beats ten guesses.

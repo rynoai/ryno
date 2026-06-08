@@ -5,6 +5,7 @@ from __future__ import annotations
 from ryno.agents.base import RynoAgent
 from ryno.config import RynoConfig
 
+# FIX(juyoung): instruct DashboardAgent to recognize structured skip notes. 
 _INTERMEDIATE_PROMPT = """\
 You are a technical writer and security analyst. Aggregate all analyst
 findings into a single intermediate dashboard for {project_name}.
@@ -101,8 +102,8 @@ Double-check every count before writing it.
 - A finding's identity key is its file path + line number(s). Use this key
   for deduplication — not the description text, which may differ across reports
   that independently found the same location.
-- If a report is empty or malformed, skip it and add a footnote at the bottom
-  of DASHBOARD.md listing which files were skipped and why.
+- If a report contains a "## Status: SKIPPED" section, skip it and add a 
+  footnote at the bottom of DASHBOARD.md listing the CVE ID and reason.
 - Do not modify any existing files; only write {workspace}/DASHBOARD.md.
 """
 

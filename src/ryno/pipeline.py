@@ -36,6 +36,7 @@ from ryno.agents.dashboard import DashboardAgent
 from ryno.agents.reproducer import ReproducerAgent
 from ryno.agents.threat_model import ThreatModelAgent
 from ryno.config import RynoConfig, load_config
+from kiss.core.models.model_info import get_available_models
 
 logger = logging.getLogger(__name__)
 
@@ -156,9 +157,24 @@ def run_stage2(config: RynoConfig) -> None:
 
     print(f"  [Stage 2] Dispatching {len(eligible)} analysts "
           f"(max_parallel={config.pipeline.max_parallel})...")
+          
+    # FIX(juyoung): stamp analyzed_at only on success to allow retry on failure
+    import threading
+    _records_lock = threading.Lock()
+
     def _run_analyst(record: dict) -> str:
         cve_id = record.get("cve_id", "unknown")
         AnalystAgent(f"Analyst-{cve_id}", config).run_task(cve_record=record)
+        # Stamp only on success
+        with _records_lock:
+            with open(cve_records_path) as f:
+                current = yaml.safe_load(f)
+            for r in current["records"]:
+                if r.get("cve_id") == cve_id:
+                    r["analyzed_at"] = datetime.now(timezone.utc).isoformat()
+                    break
+            with open(cve_records_path, "w") as f:
+                yaml.dump(current, f, Dumper=_CleanDumper, default_flow_style=False, sort_keys=False)
         return cve_id
 
     analyzed = 0
@@ -277,6 +293,16 @@ def _create_candidates(workspace: Path, findings: list[dict]) -> list[dict]:
     cve_col  = next((k for k in sample if "cve" in k or "source" in k), "source_cve_s_")
     prio_col = next((k for k in sample if "priority" in k), "priority")
 
+    # FIX(juyoung): Python-level deduplication by file:line in case DashboardAgent produces duplicates
+    seen_file_lines: set[str] = set()
+    deduped_findings: list[dict] = []
+    for finding in findings:
+        file_line = finding.get(file_col, "unknown")
+        if file_line not in seen_file_lines:
+            seen_file_lines.add(file_line)
+            deduped_findings.append(finding)
+    findings = deduped_findings
+    
     for finding in findings:
         file_line = finding.get(file_col, "unknown")
         slug = _make_slug(file_line)
@@ -442,6 +468,17 @@ def main(config_path: str, from_stage: int = 0) -> None:
             a specific stage without repeating earlier work.
     """
     config = load_config(config_path)
+    # FIX(juyoung) - validate config.project.repo exists and config.pipeline.model is valid, else fail fast
+    if not config.project.repo:
+        print("Error: project.repo is not set in ryno.yaml")
+        sys.exit(1)
+    if not Path(config.project.repo).exists():
+        print(f"Error: Repository path '{config.project.repo}' does not exist")
+        sys.exit(1)
+    if config.pipeline.model not in get_available_models():
+        print(f"Error: Model '{config.pipeline.model}' is not available")
+        sys.exit(1)
+        
     workspace = config.workspace
     workspace.mkdir(parents=True, exist_ok=True)
 
@@ -483,32 +520,65 @@ def main(config_path: str, from_stage: int = 0) -> None:
     # ── Summary ──
     _print_summary(config)
 
-
+# FIX(juyoung): replace misleading Stage 0+1 summary with full pipeline summary
 def _print_summary(config: RynoConfig) -> None:
-    """Print CVE fetch summary from cve-records.yaml."""
-    cve_records_path = config.workspace / "cve-records.yaml"
-    if not cve_records_path.exists():
-        print("═══ Stage 0+1 Complete ═══")
-        print(f"  Results in: {config.workspace}")
-        return
+    """Print end-of-pipeline summary covering all stages."""
+    workspace = config.workspace
 
-    with open(cve_records_path) as f:
-        data = yaml.safe_load(f)
+    print("═══ Ryno Pipeline Complete ═══")
 
-    if data and "records" in data:
-        records = data["records"]
-        meta = data.get("metadata", {})
-        with_fix = sum(1 for r in records if r.get("fix_commit"))
-        new_count = meta.get("new_in_this_run", "?")
-        print("═══ Stage 0+1 Complete ═══")
-        print(f"  Total CVE records: {len(records)}")
-        print(f"  New in this run: {new_count}")
-        print(f"  With fix commits: {with_fix}")
-        print(f"  Without fix commits: {len(records) - with_fix}")
+    # Stage 0
+    threat_model = workspace / "THREAT-MODEL.md"
+    build_setup = workspace / "build" / "BUILD-SETUP.md"
+    print(f"  Stage 0a — Threat Model: {'✓' if threat_model.exists() else '✗'}")
+    print(f"  Stage 0b — Build Setup:  {'✓' if build_setup.exists() else '✗'}")
+
+    # Stage 1
+    cve_records_path = workspace / "cve-records.yaml"
+    if cve_records_path.exists():
+        with open(cve_records_path) as f:
+            data = yaml.safe_load(f)
+        if data and "records" in data:
+            records = data["records"]
+            meta = data.get("metadata", {})
+            with_fix = sum(1 for r in records if r.get("fix_commit"))
+            print(f"  Stage 1  — CVEs fetched: {len(records)} "
+                  f"({meta.get('new_in_this_run', '?')} new, "
+                  f"{with_fix} with fix commits)")
+        else:
+            print("  Stage 1  — No CVE records found")
     else:
-        print("═══ Stage 0+1 Complete (no records found) ═══")
+        print("  Stage 1  — cve-records.yaml not found")
 
-    print(f"  Results in: {config.workspace}")
+    # Stage 2
+    reports_dir = workspace / "reports"
+    if reports_dir.exists():
+        reports = list(reports_dir.glob("*-ANALYSIS.md"))
+        skipped = sum(1 for r in reports if "## Status: SKIPPED" in r.read_text())
+        analyzed = len(reports) - skipped
+        print(f"  Stage 2  — Reports: {analyzed} analyzed, {skipped} skipped")
+    else:
+        print("  Stage 2  — No reports found")
+
+    # Stage 3
+    dashboard = workspace / "DASHBOARD.md"
+    print(f"  Stage 3  — Dashboard: {'✓' if dashboard.exists() else '✗'}")
+
+    # Stage 4
+    candidates_dir = workspace / "candidates"
+    if candidates_dir.exists():
+        candidates = [d for d in candidates_dir.iterdir() if d.is_dir()]
+        triggered = sum(1 for c in candidates if (c / "results" / "verdict.txt").exists()
+                       and (c / "results" / "verdict.txt").read_text().strip() == "TRIGGERED")
+        clean = sum(1 for c in candidates if (c / "results" / "verdict.txt").exists()
+                   and (c / "results" / "verdict.txt").read_text().strip() == "CLEAN")
+        pending = sum(1 for c in candidates if not (c / "results" / "verdict.txt").exists())
+        print(f"  Stage 4  — Candidates: {len(candidates)} total, "
+              f"{triggered} TRIGGERED, {clean} CLEAN, {pending} pending")
+    else:
+        print("  Stage 4  — No candidates found")
+
+    print(f"\n  Results in: {workspace}")
 
 
 if __name__ == "__main__":
